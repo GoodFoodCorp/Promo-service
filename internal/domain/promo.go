@@ -65,8 +65,9 @@ func validateShared(in PromoCodeInput, startsAt time.Time, redemptionsUsed int) 
 	return nil
 }
 
-// NewPromoCode creates a code, active from now (or a future StartsAt) unless
-// explicitly deactivated.
+// NewPromoCode creates a code, valid from now (or a future StartsAt). It is
+// created active or not as the input says: the admin form always sends the
+// field, and a code created inactive stays unusable until it is updated.
 func NewPromoCode(in PromoCodeInput) (*PromoCode, error) {
 	code := NormalizeCode(in.Code)
 	if code == "" {
@@ -88,7 +89,7 @@ func NewPromoCode(in PromoCodeInput) (*PromoCode, error) {
 		MaxRedemptions:      in.MaxRedemptions,
 		StartsAt:            startsAt,
 		ExpiresAt:           in.ExpiresAt,
-		IsActive:            true,
+		IsActive:            in.IsActive,
 		OncePerCustomer:     in.OncePerCustomer,
 		CreatedAt:           now,
 		UpdatedAt:           now,
