@@ -3,3 +3,4 @@
 promo-service
 vendor/
 .DS_Store
+coverage.out

@@ -104,7 +104,7 @@ func (r *PromoRepository) Redeem(ctx context.Context, code, orderID, customerID 
 	if err != nil {
 		return nil, err
 	}
-	defer tx.Rollback(ctx)
+	defer func() { _ = tx.Rollback(ctx) }()
 
 	row := tx.QueryRow(ctx, `SELECT `+promoCols+` FROM promo_codes WHERE code = $1 FOR UPDATE`, code)
 	promo, err := scanPromo(row)
@@ -209,7 +209,7 @@ func (r *PromoRepository) Release(ctx context.Context, orderID string, now time.
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback(ctx)
+	defer func() { _ = tx.Rollback(ctx) }()
 
 	rows, err := tx.Query(ctx, `DELETE FROM promo_redemptions WHERE order_id = $1 RETURNING promo_code_id`, orderID)
 	if err != nil {
