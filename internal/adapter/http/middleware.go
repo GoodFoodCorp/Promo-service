@@ -2,12 +2,10 @@ package http
 
 import (
 	"context"
-	"fmt"
 	"net/http"
 	"strings"
 	"time"
 
-	"github.com/golang-jwt/jwt/v5"
 	"github.com/google/uuid"
 	"github.com/rs/zerolog"
 
@@ -57,8 +55,46 @@ func (r *statusRecorder) WriteHeader(code int) {
 	r.ResponseWriter.WriteHeader(code)
 }
 
-// Auth validates the shared-secret HS256 JWT (ADR-001) and stores the Actor.
-func Auth(jwtSecret string) func(http.Handler) http.Handler {
+// OptionalAuth stores the Actor when a valid access token comes with the
+// request, and lets a visitor (no or invalid token) through as an empty Actor.
+func OptionalAuth(cfg JWTConfig) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			tokenString := ""
+			if h := r.Header.Get("Authorization"); strings.HasPrefix(h, "Bearer ") {
+				tokenString = strings.TrimPrefix(h, "Bearer ")
+			} else if c, err := r.Cookie("auth_token"); err == nil {
+				tokenString = c.Value
+			}
+			if tokenString != "" {
+				if claims, err := parseAccessToken(tokenString, cfg); err == nil {
+					if actor := actorFromClaims(claims); actor.UserID != "" {
+						r = r.WithContext(context.WithValue(r.Context(), ctxKeyActor, actor))
+					}
+				}
+			}
+			next.ServeHTTP(w, r)
+		})
+	}
+}
+
+func actorFromClaims(claims map[string]interface{}) application.Actor {
+	actor := application.Actor{}
+	if sub, ok := claims["sub"].(string); ok {
+		actor.UserID = sub
+	}
+	if slugs, ok := claims["role_slugs"].([]interface{}); ok {
+		for _, s := range slugs {
+			if str, ok := s.(string); ok {
+				actor.RoleSlugs = append(actor.RoleSlugs, strings.ToLower(str))
+			}
+		}
+	}
+	return actor
+}
+
+// Auth validates the access token issued by auth-service and stores the Actor.
+func Auth(cfg JWTConfig) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			tokenString := ""
@@ -71,32 +107,12 @@ func Auth(jwtSecret string) func(http.Handler) http.Handler {
 				writeError(w, r, http.StatusUnauthorized, "missing authentication token")
 				return
 			}
-			token, err := jwt.Parse(tokenString, func(t *jwt.Token) (interface{}, error) {
-				if _, ok := t.Method.(*jwt.SigningMethodHMAC); !ok {
-					return nil, fmt.Errorf("unexpected signing method: %v", t.Header["alg"])
-				}
-				return []byte(jwtSecret), nil
-			})
-			if err != nil || !token.Valid {
+			claims, err := parseAccessToken(tokenString, cfg)
+			if err != nil {
 				writeError(w, r, http.StatusUnauthorized, "invalid or expired token")
 				return
 			}
-			claims, ok := token.Claims.(jwt.MapClaims)
-			if !ok {
-				writeError(w, r, http.StatusUnauthorized, "invalid token claims")
-				return
-			}
-			actor := application.Actor{}
-			if sub, ok := claims["sub"].(string); ok {
-				actor.UserID = sub
-			}
-			if slugs, ok := claims["role_slugs"].([]interface{}); ok {
-				for _, s := range slugs {
-					if str, ok := s.(string); ok {
-						actor.RoleSlugs = append(actor.RoleSlugs, strings.ToLower(str))
-					}
-				}
-			}
+			actor := actorFromClaims(claims)
 			if actor.UserID == "" {
 				writeError(w, r, http.StatusUnauthorized, "token has no subject")
 				return

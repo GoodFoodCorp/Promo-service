@@ -2,6 +2,7 @@ package application
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"goodfood/promo-service/internal/domain"
@@ -23,6 +24,23 @@ func (a Actor) HasRole(slug string) bool {
 }
 
 const RoleAdmin = "admin"
+
+// RoleCustomer is the role of the accounts that place orders.
+const RoleCustomer = "user"
+
+// WelcomeCode is the welcome offer the storefront advertises.
+const WelcomeCode = "BIENVENUE20"
+
+// WelcomeOffer is what the storefront needs to show the welcome offer.
+type WelcomeOffer struct {
+	Code       string
+	PercentOff int
+	// Available: the code exists, is active, within its dates and not used up.
+	Available bool
+	// Eligible: the signed-in actor may still use it (a customer who never
+	// did); always false for a visitor, who is eligible once signed up.
+	Eligible bool
+}
 
 type UseCases struct {
 	promos domain.PromoRepository
@@ -111,18 +129,62 @@ func (uc *UseCases) PreviewPromoCode(ctx context.Context, actor Actor, code stri
 	if err := promo.CheckEligible(time.Now().UTC(), orderAmountCents); err != nil {
 		return nil, 0, err
 	}
+	if promo.OncePerCustomer {
+		used, err := uc.promos.HasRedeemed(ctx, promo.ID, actor.UserID)
+		if err != nil {
+			return nil, 0, err
+		}
+		if used {
+			return nil, 0, domain.ErrAlreadyUsedByCustomer()
+		}
+	}
 	return promo, promo.DiscountFor(orderAmountCents), nil
 }
 
-// RedeemPromoCode — called by order-service, forwarding the customer's own
-// JWT, at the moment an order is actually placed. Atomic and idempotent: a
-// retry for the same orderID never double-consumes the code.
-func (uc *UseCases) RedeemPromoCode(ctx context.Context, actor Actor, code, orderID string, orderAmountCents int64) (*domain.Redemption, error) {
-	if actor.UserID == "" {
-		return nil, domain.NewForbiddenError("authentication required")
+// GetWelcomeOffer tells whether the welcome offer runs and whether the actor
+// (empty for a visitor) may still use it: shown only to those who can.
+func (uc *UseCases) GetWelcomeOffer(ctx context.Context, actor Actor) (WelcomeOffer, error) {
+	offer := WelcomeOffer{Code: WelcomeCode}
+	promo, err := uc.promos.GetByCode(ctx, WelcomeCode)
+	if err != nil {
+		var derr *domain.Error
+		if errors.As(err, &derr) && derr.Code == domain.ErrCodeNotFound {
+			return offer, nil
+		}
+		return offer, err
 	}
+	offer.PercentOff = promo.PercentOff
+	offer.Available = promo.CheckEligible(time.Now().UTC(), promo.MinOrderAmountCents) == nil
+	if !offer.Available || actor.UserID == "" || !actor.HasRole(RoleCustomer) {
+		return offer, nil
+	}
+	offer.Eligible = true
+	if promo.OncePerCustomer {
+		used, err := uc.promos.HasRedeemed(ctx, promo.ID, actor.UserID)
+		if err != nil {
+			return offer, err
+		}
+		offer.Eligible = !used
+	}
+	return offer, nil
+}
+
+// RedeemPromoCode — called by order-service over the internal API once the
+// order is paid (customer-driven, or from the payment.succeeded event where no
+// customer token exists). Atomic and idempotent: a retry for the same orderID
+// never double-consumes the code.
+func (uc *UseCases) RedeemPromoCode(ctx context.Context, code, orderID, customerID string, orderAmountCents int64) (*domain.Redemption, error) {
+	if orderID == "" || customerID == "" {
+		return nil, domain.NewValidationError("orderId and customerId are required")
+	}
+	return uc.promos.Redeem(ctx, domain.NormalizeCode(code), orderID, customerID, orderAmountCents, time.Now().UTC())
+}
+
+// ReleaseRedemption gives back the usage consumed by an order that was
+// cancelled and refunded. Idempotent: an order without redemption is a no-op.
+func (uc *UseCases) ReleaseRedemption(ctx context.Context, orderID string) error {
 	if orderID == "" {
-		return nil, domain.NewValidationError("orderId is required")
+		return domain.NewValidationError("orderId is required")
 	}
-	return uc.promos.Redeem(ctx, domain.NormalizeCode(code), orderID, actor.UserID, orderAmountCents, time.Now().UTC())
+	return uc.promos.Release(ctx, orderID, time.Now().UTC())
 }
