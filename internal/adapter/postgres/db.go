@@ -32,14 +32,19 @@ func Migrate(databaseURL string) error {
 	if err != nil {
 		return err
 	}
-	url := strings.Replace(databaseURL, "postgres://", "pgx5://", 1)
+	url := migrationURL(databaseURL)
 	m, err := migrate.NewWithSourceInstance("iofs", src, url)
 	if err != nil {
 		return err
 	}
-	defer m.Close()
+	defer func() { _, _ = m.Close() }()
 	if err := m.Up(); err != nil && !errors.Is(err, migrate.ErrNoChange) {
 		return err
 	}
 	return nil
+}
+
+func migrationURL(databaseURL string) string {
+	url := strings.Replace(databaseURL, "postgresql://", "pgx5://", 1)
+	return strings.Replace(url, "postgres://", "pgx5://", 1)
 }
